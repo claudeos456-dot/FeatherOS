@@ -1,0 +1,198 @@
+#!/usr/bin/python3
+"""Dock, launcher and pointer options, opened from Settings > Appearance or the dock's menu."""
+import os
+import sys
+
+import gi
+
+gi.require_version('Gtk', '4.0')
+gi.require_version('Adw', '1')
+from gi.repository import Adw, Gio, GLib, Gtk
+
+sys.path.insert(0, '/usr/lib/featheros')
+import pointers  # noqa: E402
+
+SCHEMA_DIR = '/usr/share/gnome-shell/extensions/feather@featheros/schemas'
+
+
+def settings():
+    source = Gio.SettingsSchemaSource.new_from_directory(SCHEMA_DIR, Gio.SettingsSchemaSource.get_default(), False)
+    return Gio.Settings.new_full(source.lookup('org.featheros.shell', False), None, None)
+
+
+def cursor_themes():
+    """Installed pointer themes: folders that hold a "cursors" folder."""
+    found = set()
+    for base in [GLib.get_user_data_dir(), os.path.expanduser('~'), *GLib.get_system_data_dirs()]:
+        icons = os.path.join(base, '.icons' if base == os.path.expanduser('~') else 'icons')
+        if os.path.isdir(icons):
+            found.update(n for n in os.listdir(icons)
+                         if n != 'default' and os.path.isdir(os.path.join(icons, n, 'cursors')))
+    return sorted(found)
+
+
+def combo(title, names, values, current, chosen):
+    row = Adw.ComboRow(title=title, model=Gtk.StringList.new(names))
+    row.set_selected(values.index(current) if current in values else 0)
+    row.connect('notify::selected', lambda r, _p: chosen(values[r.get_selected()]))
+    return row
+
+
+def pointer_group(s):
+    desktop = Gio.Settings(schema_id='org.gnome.desktop.interface')
+    group = Adw.PreferencesGroup(title='Mouse pointer')
+    sizes = [24, 32, 48, 64, 96]
+    values = []
+    updating = False
+
+    style = Adw.ComboRow(title='Style')
+
+    def fill(select):
+        nonlocal updating, values
+        updating = True
+        themes = cursor_themes()
+        values = ['auto', *themes]
+        style.set_model(Gtk.StringList.new(['Match light and dark theme', *[t.replace('-', ' ') for t in themes]]))
+        style.set_selected(values.index(select) if select in values else 0)
+        updating = False
+        remove.set_visible(pointers.is_added(select))
+
+    def chosen(*_):
+        if not updating:
+            value = values[style.get_selected()]
+            s.set_string('cursor-style', value)
+            remove.set_visible(pointers.is_added(value))
+
+    size = combo('Size', [str(n) for n in sizes], sizes, desktop.get_int('cursor-size'),
+                 lambda v: desktop.set_int('cursor-size', v))
+
+    def tell(widget, heading, text):
+        dialog = Adw.AlertDialog(heading=heading, body=text)
+        dialog.add_response('ok', 'OK')
+        dialog.present(widget.get_root())
+
+    def use(name):
+        fill(name)
+        s.set_string('cursor-style', name)
+
+    def choose(widget, title, patterns, then):
+        dialog = Gtk.FileDialog(title=title)
+        accept = Gtk.FileFilter(name=title)
+        for pattern in patterns:
+            accept.add_suffix(pattern)
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(accept)
+        dialog.set_filters(filters)
+
+        def done(d, result):
+            try:
+                path = d.open_finish(result).get_path()
+            except GLib.Error:
+                return  # cancelled
+            try:
+                use(then(path))
+            except Exception as error:  # a damaged or unexpected file: say what is wrong
+                tell(widget, 'This pointer could not be added', str(error))
+
+        dialog.open(widget.get_root(), None, done)
+
+    tip = Adw.ComboRow(title='Clicking point of your picture', model=Gtk.StringList.new(list(pointers.HOTSPOTS)))
+
+    def action(title, subtitle, clicked):
+        row = Adw.ActionRow(title=title, subtitle=subtitle, activatable=True)
+        row.add_suffix(Gtk.Image.new_from_icon_name('list-add-symbolic'))
+        row.connect('activated', clicked)
+        return row
+
+    own = Adw.PreferencesGroup(title='Your own pointer')
+    own.add(action('Add a pointer theme', 'A downloaded .tar.gz, .tar.xz or .zip file',
+                   lambda row: choose(row, 'Pointer theme', ['tar.gz', 'tar.xz', 'tgz', 'tar.bz2', 'zip'],
+                                      lambda path: pointers.add_theme(path)[0])))
+    own.add(tip)
+    own.add(action('Use a picture as the pointer', 'A PNG or SVG with a see-through background',
+                   lambda row: choose(row, 'Picture', ['png', 'svg', 'cur'],
+                                      lambda path: pointers.from_picture(path, list(pointers.HOTSPOTS)[tip.get_selected()]))))
+
+    remove = Gtk.Button(label='Remove this pointer', halign=Gtk.Align.CENTER, margin_top=12,
+                        css_classes=['destructive-action'])
+
+    def removed(_button):
+        name = values[style.get_selected()]
+        use('auto')
+        pointers.remove(name)
+        fill('auto')
+
+    remove.connect('clicked', removed)
+    style.connect('notify::selected', chosen)
+    fill(s.get_string('cursor-style'))
+    group.add(style)
+    group.add(size)
+    reset = Gtk.Button(label='Reset pointer', halign=Gtk.Align.CENTER, margin_top=12)
+
+    def restore(_button):
+        style.set_selected(0)
+        size.set_selected(0)
+        s.reset('cursor-style')
+        desktop.reset('cursor-size')
+
+    reset.connect('clicked', restore)
+    group.add(reset)
+    group.add(remove)
+    return group, own
+
+
+TITLES = {'pointer': 'Mouse Pointer', 'dock': 'Dock and Launcher', None: 'Dock, Launcher and Pointer'}
+
+
+def build(app, section=None):
+    """section: 'pointer' or 'dock' (dock and launcher) as asked by Settings; None shows everything."""
+    old = app.props.active_window
+    if old:
+        if old.get_title() == TITLES[section]:
+            old.present()
+            return
+        old.destroy()
+    s = settings()
+    page = Adw.PreferencesPage()
+    if section != 'dock':
+        for part in pointer_group(s):
+            page.add(part)
+    groups = () if section == 'pointer' else (
+            ('Dock', (
+                ('dock-blur', 'Blur', None),
+                ('dock-blur-strength', 'Blur strength', (1, 10, 1)),
+                ('dock-opacity', 'Tint (%)', (10, 95, 5)),
+                ('dock-radius', 'Corner roundness', (0, 31, 1)),
+                ('dock-icon-size', 'Icon size', (28, 48, 2)))),
+            ('Launcher', (
+                ('frosted-glass', 'Blur', None),
+                ('launcher-blur-strength', 'Blur strength', (1, 10, 1)),
+                ('launcher-opacity', 'Tint (%)', (10, 95, 5)),
+                ('launcher-icon-size', 'Icon size', (32, 72, 4)))))
+    for name, rows in groups:
+        group = Adw.PreferencesGroup(title=name)
+        for key, title, limits in rows:
+            widget = Adw.SpinRow.new_with_range(*limits) if limits else Adw.SwitchRow()
+            widget.set_title(title)
+            s.bind(key, widget, 'value' if limits else 'active', Gio.SettingsBindFlags.DEFAULT)
+            group.add(widget)
+        reset = Gtk.Button(label=f'Reset {name.lower()}', halign=Gtk.Align.CENTER, margin_top=12)
+        reset.connect('clicked', lambda _b, keys: [s.reset(k) for k in keys], [row[0] for row in rows])
+        group.add(reset)
+        page.add(group)
+    view = Adw.ToolbarView(content=page)
+    view.add_top_bar(Adw.HeaderBar())
+    Adw.ApplicationWindow(application=app, title=TITLES[section], content=view,
+                          default_width=440, default_height=640).present()
+
+
+app = Adw.Application(application_id='org.featheros.Appearance', flags=Gio.ApplicationFlags.HANDLES_OPEN)
+def opened(app, files, *_):
+    # feather-appearance:dock or feather-appearance:pointer
+    section = files[0].get_uri().partition(':')[2].strip('/')
+    build(app, section if section in TITLES else None)
+
+
+app.connect('activate', lambda a: build(a))
+app.connect('open', opened)
+sys.exit(app.run(sys.argv))
