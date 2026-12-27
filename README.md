@@ -3,9 +3,6 @@
 Feather OS rebuilt on Fedora. GNOME 51 runs underneath; the dock, launcher, popups and desktop icons on top are
 Feather's own code (`rootfs/usr/share/gnome-shell/extensions/feather@featheros`). No third-party extensions.
 
-**Status:** no ISO has been built from this source yet. The shell and apps were run on GNOME 46; GNOME 51 was
-checked against its source only. Treat the first build as a test build and try it in a VM.
-
 ## Build
 
 GitHub: push to a repository, open Actions, run **Build Feather OS ISO**, download the artifact.
