@@ -1,0 +1,5 @@
+[Added Associations]
+x-scheme-handler/feather-appearance=org.featheros.Appearance.desktop;
+
+[Default Applications]
+x-scheme-handler/feather-appearance=org.featheros.Appearance.desktop
